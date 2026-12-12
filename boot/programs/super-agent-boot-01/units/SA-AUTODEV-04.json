@@ -1,0 +1,44 @@
+{
+  "id": "SA-AUTODEV-04",
+  "title": "Provenance gate must reject managed files missing from the manifest",
+  "repo": "D:\\Codes\\innovation\\super-agent",
+  "base_ref": "codex/agent-07",
+  "branch": "boot/sa-autodev-04",
+  "worktree": "D:\\Codes\\innovation\\super-agent-wt\\sa-autodev-04",
+  "risk": "medium",
+  "files_expected": 2,
+  "goal": "scripts/check-autodev.mjs verifies only the files listed in .loop-engineering-kit.json. If an entry is deleted from the manifest, the file silently stops being verified while the gate still reports PASS. Harden the gate so every managed file under the pinned roots must be covered by the manifest, and add a regression test that fails before the fix and passes after it.",
+  "acceptance": {
+    "AC-1": "A managed file present on disk but absent from the manifest makes the gate fail with the offending path.",
+    "AC-2": "A fully covered tree still passes, so the change does not break the current repository state.",
+    "AC-3": "Build artifacts such as __pycache__ and .bak-* backups are ignored, not reported as unmanaged.",
+    "AC-4": "The regression test runs under vitest and fails against the unpatched script."
+  },
+  "write_scope": [
+    "scripts/",
+    "tests/"
+  ],
+  "forbidden": [
+    ".agents/",
+    ".loop-engineering-kit.json",
+    ".codex/"
+  ],
+  "prepare": [
+    {
+      "name": "install",
+      "argv": ["pnpm", "install", "--offline", "--frozen-lockfile"]
+    }
+  ],
+  "checks": [
+    {
+      "name": "typecheck",
+      "argv": ["pnpm", "typecheck"]
+    },
+    {
+      "name": "autodev-tests",
+      "argv": ["pnpm", "exec", "vitest", "run", "--maxWorkers=2", "--testTimeout=15000", "tests/autodev-manifest.test.ts"]
+    }
+  ],
+  "max_attempts": 2,
+  "mode": "stack"
+}

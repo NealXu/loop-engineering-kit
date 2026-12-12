@@ -1,0 +1,41 @@
+{
+  "id": "SA-REL-03",
+  "title": "Diagnose the failing release ci-smoke regression tests",
+  "repo": "D:\\Codes\\innovation\\super-agent",
+  "base_ref": "codex/agent-07",
+  "branch": "boot/sa-rel-03",
+  "worktree": "D:\\Codes\\innovation\\super-agent-wt\\sa-rel-03",
+  "risk": "medium",
+  "files_expected": 2,
+  "goal": "The repository gate is red at HEAD. In a clean worktree, tests/deployment.test.ts fails 'runs ci smoke from an isolated pack without changing accepted archives' and 'keeps the explicit ci smoke pack output compatible'. Determine the real cause from evidence. If the cause is a release-version or accepted-archive decision that this task does not authorize, record a BLOCKED verdict with the evidence and the exact question instead of weakening a test.",
+  "acceptance": {
+    "AC-1": "The failing assertion and the underlying state are identified with concrete evidence: command output, archive listing, and version values.",
+    "AC-2": "The verdict is either a real fix that makes both tests pass without relaxing them, or a documented BLOCKED with the decision a human must make.",
+    "AC-3": "No test is skipped, deleted, relaxed, and no accepted archive is mutated."
+  },
+  "write_scope": [
+    "src/",
+    "scripts/",
+    "tests/",
+    "docs/"
+  ],
+  "forbidden": [
+    ".agents/",
+    ".loop-engineering-kit.json",
+    "artifacts/releases/"
+  ],
+  "prepare": [
+    {
+      "name": "install",
+      "argv": ["pnpm", "install", "--offline", "--frozen-lockfile"]
+    }
+  ],
+  "checks": [
+    {
+      "name": "deployment-tests",
+      "argv": ["pnpm", "exec", "vitest", "run", "--maxWorkers=2", "--testTimeout=15000", "tests/deployment.test.ts"]
+    }
+  ],
+  "max_attempts": 1,
+  "mode": "stack"
+}

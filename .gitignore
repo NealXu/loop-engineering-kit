@@ -2,3 +2,6 @@
 __pycache__/
 *.py[cod]
 artifacts/
+
+# Boot run state: ledger, run logs, and worktree paths are machine-local.
+boot/state/
