@@ -1,0 +1,55 @@
+{
+  "id": "SA-BASELINE-01",
+  "title": "Scope the accepted release archive to the current worktree and record the credential skip",
+  "repo": "D:\\Codes\\innovation\\super-agent",
+  "base_ref": "codex/agent-07",
+  "branch": "boot/sa-baseline-01",
+  "worktree": "D:\\Codes\\innovation\\super-agent-wt\\sa-baseline-01",
+  "risk": "medium",
+  "files_expected": 4,
+  "goal": "Two known-red failures block every batch. First, scripts/release.mjs resolves the accepted archive from the primary worktree, so any branch behind the newest accepted release cannot pack and ci-smoke fails. Second, tests/dsh-goal-runtime.test.ts requires DEEPSEEK_API_KEY and fails when it is absent. Scope the archive to the current worktree so each branch can run its own gate, and make the credential-dependent case skip explicitly when the key is missing, with a recorded note that a skip is not a pass.",
+  "acceptance": {
+    "AC-1": "release.mjs resolves artifacts/releases relative to the current worktree, not the primary worktree.",
+    "AC-2": "tests/deployment.test.ts passes in a clean worktree at the unit commit.",
+    "AC-3": "tests/dsh-goal-runtime.test.ts passes without DEEPSEEK_API_KEY by skipping the credential-dependent case; the remaining case still runs.",
+    "AC-4": "docs/AUTODEV.md records that the skipped case is not evidence and must run where the key exists.",
+    "AC-5": "pnpm typecheck stays green."
+  },
+  "write_scope": [
+    "scripts/",
+    "tests/",
+    "docs/"
+  ],
+  "forbidden": [
+    ".agents/",
+    ".loop-engineering-kit.json",
+    ".codex/",
+    "src/"
+  ],
+  "prepare": [
+    {
+      "name": "install",
+      "argv": ["pnpm", "install", "--offline", "--frozen-lockfile"]
+    },
+    {
+      "name": "build",
+      "argv": ["pnpm", "build"]
+    }
+  ],
+  "checks": [
+    {
+      "name": "typecheck",
+      "argv": ["pnpm", "typecheck"]
+    },
+    {
+      "name": "deployment-tests",
+      "argv": ["pnpm", "exec", "vitest", "run", "--maxWorkers=2", "--testTimeout=15000", "tests/deployment.test.ts"]
+    },
+    {
+      "name": "dsh-runtime-tests",
+      "argv": ["pnpm", "exec", "vitest", "run", "--maxWorkers=2", "--testTimeout=15000", "tests/dsh-goal-runtime.test.ts"]
+    }
+  ],
+  "max_attempts": 1,
+  "mode": "stack"
+}

@@ -37,6 +37,7 @@ py -3 boot\boot.py gate     --program <program> --unit <id> [--allow-red-baselin
 py -3 boot\boot.py verify   --program <program> --unit <id> [--allow-red-baseline --reason "<why>"]
 py -3 boot\boot.py status   --program <program>
 py -3 boot\boot.py report   --program <program> [--out report.md]
+py -3 boot\boot.py discard  --program <program> --unit <id> [--keep-branch] [--force]
 py -3 boot\boot.py run      --program <program> --max 1 --worker codex [--allow-red-baseline --reason "<why>"]
 ```
 
@@ -181,6 +182,14 @@ commit、每项检查的退出码、失败用例标签的出现次数，以及**
    可识别失败用例时不能豁免）。此时 gate 只对本次新增失败判 FAIL。直接
    `gate` / `verify` 没有可用基线会拒绝执行（退出码 2），而不是把预存失败
    记到本次。
+5. **失败的 gate 会留下 commit。** gate 先提交再检查，所以 FAIL 也会在该单元
+   的分支上留一个 commit。它不是交付物；用
+   `boot discard --program <p> --unit <id>` 删掉 worktree 和分支，被丢弃的 SHA
+   记进 `history`。`verified` 单元需要 `--force` 才肯丢弃。
+6. **Windows 长路径会让删除静默失败。** pnpm 的 `.pnpm` 嵌套目录常超过 260
+   字符，`shutil.rmtree` 失败并被 `ignore_errors` 吞掉，残留目录随后让
+   `git worktree add` 报 "already exists"。清理统一走 `remove_tree()`
+   （`\\?\` 前缀 + `rd` 兜底），不要在别处直接调 `shutil.rmtree`。
 
 ## 目录
 

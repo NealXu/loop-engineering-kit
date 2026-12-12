@@ -221,6 +221,28 @@ def write_json(path: Path, value):
     os.replace(tmp, path)
 
 
+def remove_tree(path) -> None:
+    """Remove a directory tree, including Windows paths beyond MAX_PATH.
+
+    pnpm's nested virtual store routinely exceeds 260 characters, where a plain
+    ``shutil.rmtree`` fails and ``ignore_errors`` hides it, leaving worktrees
+    that later block ``git worktree add``.
+    """
+    target = Path(path)
+    if not target.exists():
+        return
+    victim = str(target)
+    if os.name == "nt":
+        absolute = os.path.abspath(victim)
+        if not absolute.startswith("\\\\?\\"):
+            victim = "\\\\?\\" + absolute
+    shutil.rmtree(victim, ignore_errors=True)
+    if target.exists():
+        subprocess.run([os.environ.get("ComSpec", "cmd.exe"), "/d", "/s", "/c",
+                        "rd", "/s", "/q", str(target)],
+                       capture_output=True)
+
+
 def must(condition, message):
     if not condition:
         raise SystemExit(f"boot: {message}")
@@ -395,7 +417,7 @@ def ensure_worktree(unit: dict) -> dict:
              f"base_ref {unit['base_ref']} moved {recorded[:9]} -> {base_sha[:9]} and "
              f"worktree {wt} has commits on top of the old base; resolve manually")
         git(["worktree", "remove", "--force", str(wt)], repo)
-        shutil.rmtree(wt, ignore_errors=True)
+        remove_tree(wt)
         created = git(["worktree", "add", "-B", unit["branch"], str(wt), base_sha], repo)
         must(created["exit_code"] == 0,
              f"git worktree add failed: {created['stderr'] or created['stdout']}")
@@ -678,7 +700,7 @@ def preflight_worktree(program_name: str, repo: str, commit: str) -> Path:
         worktree = Path(str(base) + suffix)
         if worktree.exists():
             git(["worktree", "remove", "--force", str(worktree)], repo)
-            shutil.rmtree(worktree, ignore_errors=True)
+            remove_tree(worktree)
         added = git(["worktree", "add", "--detach", str(worktree), commit], repo)
         if added["exit_code"] == 0:
             return worktree
@@ -764,7 +786,7 @@ def run_preflight(program: dict, repo: str, base_ref: str, timeout: int = 1800,
                 record["reason"] = f"check_failed:{','.join(record['failed_checks'])}"
     finally:
         git(["worktree", "remove", "--force", str(worktree)], repo)
-        shutil.rmtree(worktree, ignore_errors=True)
+        remove_tree(worktree)
         try:
             worktree.parent.rmdir()
         except OSError:
@@ -1575,7 +1597,7 @@ def cmd_verify(args):
     verify_dir = program_dir(args.program) / "verify-worktrees" / f"{unit['id']}-a{max(unit['attempts'],1)}"
     if verify_dir.exists():
         git(["worktree", "remove", "--force", str(verify_dir)], unit["repo"])
-        shutil.rmtree(verify_dir, ignore_errors=True)
+        remove_tree(verify_dir)
     added = git(["worktree", "add", "--detach", str(verify_dir), gate["commit"]], unit["repo"])
     must(added["exit_code"] == 0, f"cannot create verifier worktree: {added['stderr']}")
 
@@ -1631,7 +1653,7 @@ def cmd_verify(args):
             report["verdict"] = "PASS" if not failed else "FAIL"
     finally:
         git(["worktree", "remove", "--force", str(verify_dir)], unit["repo"])
-        shutil.rmtree(verify_dir, ignore_errors=True)
+        remove_tree(verify_dir)
 
     return finish_verify(args, unit, report, run_dir)
 
@@ -1682,6 +1704,10 @@ def cmd_report(args):
             attention.append(f"- `{unit_id}`: verified at `{verify.get('commit')}`, waiting for human merge/approval")
         if unit["status"] == "dispatched":
             attention.append(f"- `{unit_id}`: worker still running or awaiting manual production")
+        if (unit["status"] in TERMINAL_FAIL or unit["status"] == "gated_fail") and gate.get("commit"):
+            attention.append(
+                f"- `{unit_id}`: failed commit `{gate['commit'][:9]}` is still on `{unit['branch']}`;"
+                f" run `boot discard --program {args.program} --unit {unit_id}` to drop it")
         pre_existing = gate.get("pre_existing_failures") or []
         if gate.get("verdict") == "PASS" and pre_existing:
             attention.append(
@@ -1850,6 +1876,44 @@ def ensure_preflight(program_name: str, timeout: int, allow_red: bool, reason: s
     return None
 
 
+def cmd_discard(args):
+    """Drop a failed attempt: remove its worktree and branch, keep the SHA in history.
+
+    A failed gate still commits, because a verdict must bind to a commit. That
+    leaves a failed commit on the unit branch, which must not be mistaken for
+    delivered work. Discard is the explicit way to drop it.
+    """
+    with locked_program(args.program) as program:
+        unit = program["units"].get(args.unit)
+        must(unit, f"unknown unit {args.unit}")
+        if unit["status"] == "verified" and not args.force:
+            raise SystemExit("boot: refusing to discard a verified unit (pass --force)")
+        repo = unit["repo"]
+        worktree = Path(unit["worktree"])
+        discarded = (unit.get("last_gate") or {}).get("commit")
+        if worktree.exists():
+            git(["worktree", "remove", "--force", str(worktree)], repo)
+            remove_tree(worktree)
+        git(["worktree", "prune"], repo)
+        branch_deleted = False
+        if not args.keep_branch:
+            branch = git(["rev-parse", "--verify", "--quiet", f"refs/heads/{unit['branch']}"], repo)
+            if branch["exit_code"] == 0:
+                deleted = git(["branch", "-D", unit["branch"]], repo)
+                branch_deleted = deleted["exit_code"] == 0
+        unit["history"].append({"at": utc_now(), "event": "discard",
+                                "commit": discarded, "branch": unit["branch"],
+                                "branch_deleted": branch_deleted})
+        for key in ("last_gate", "last_verify", "base_sha"):
+            unit.pop(key, None)
+        unit["status"] = "queued"
+        unit["attempts"] = 0
+        program["updated_at"] = utc_now()
+    print(json.dumps({"unit": unit["id"], "status": unit["status"],
+                      "discarded_commit": discarded,
+                      "branch_deleted": branch_deleted}, indent=2))
+
+
 def cmd_run(args):
     program = load_program(args.program)
     order = [u for u in program["unit_order"] if program["units"][u]["status"] == "queued"]
@@ -1976,6 +2040,13 @@ def build_parser():
     p.add_argument("--program", required=True)
     p.add_argument("--out", default="")
     p.set_defaults(func=cmd_report)
+
+    p = subs.add_parser("discard", help="drop a failed attempt's worktree and branch, keep the SHA in history")
+    p.add_argument("--program", required=True)
+    p.add_argument("--unit", required=True)
+    p.add_argument("--keep-branch", action="store_true")
+    p.add_argument("--force", action="store_true")
+    p.set_defaults(func=cmd_discard)
 
     p = subs.add_parser("run", help="dispatch, gate, and verify queued units")
     p.add_argument("--program", required=True)

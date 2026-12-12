@@ -316,6 +316,36 @@ class BootPreflightTests(unittest.TestCase):
 
         self.assertEqual(state["state"], "ok", state)
 
+    def test_discard_refuses_a_verified_unit_without_force(self):
+        self.verified_unit()
+
+        with self.assertRaises(SystemExit):
+            self.invoke("discard", "--program", "P", "--unit", "U-1")
+
+    def test_discard_drops_the_worktree_and_branch_but_keeps_the_sha(self):
+        unit = self.verified_unit()
+        sha = unit["last_gate"]["commit"]
+
+        code, out = self.invoke("discard", "--program", "P", "--unit", "U-1", "--force")
+
+        self.assertIsNone(code, out)
+        self.assertFalse(self.worktree.exists())
+        self.assertEqual(self.git("branch", "--list", "boot/u-1").stdout.strip(), "")
+        state = self.read_state("program.json")["units"]["U-1"]
+        self.assertEqual(state["status"], "queued")
+        self.assertNotIn("last_gate", state)
+        self.assertEqual(state["history"][-1]["event"], "discard")
+        self.assertEqual(state["history"][-1]["commit"], sha)
+
+    def test_remove_tree_clears_a_nested_directory(self):
+        deep = self.root / "a" / "b" / "c"
+        deep.mkdir(parents=True)
+        (deep / "payload.txt").write_text("x\n", encoding="utf-8")
+
+        self.boot.remove_tree(self.root / "a")
+
+        self.assertFalse((self.root / "a").exists())
+
     def test_pre_existing_failure_is_not_charged_to_this_run(self):
         self.seed("red")
         self.add_program()
