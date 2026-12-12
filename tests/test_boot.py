@@ -93,8 +93,15 @@ class BootPreflightTests(unittest.TestCase):
         self.git("commit", "-q", "-m", message)
         return self.git("rev-parse", "HEAD").stdout.strip()
 
-    def add_program(self, prepare=None, checks=None):
+    def add_program(self, prepare=None, checks=None, preflight_prepare=None,
+                    preflight_checks=None):
         self.invoke("init", "--name", "P", "--repo", str(self.repo), "--base-ref", "HEAD")
+        if preflight_prepare is not None or preflight_checks is not None:
+            path = self.root / "state" / "P" / "program.json"
+            program = json.loads(path.read_text(encoding="utf-8"))
+            program["preflight_prepare"] = preflight_prepare or []
+            program["preflight_checks"] = preflight_checks or []
+            path.write_text(json.dumps(program), encoding="utf-8")
         spec = {
             "id": "U-1",
             "title": "unit one",
@@ -179,6 +186,135 @@ class BootPreflightTests(unittest.TestCase):
         program = self.read_state("program.json")
         self.assertEqual(program["units"]["U-1"]["status"], "queued")
         self.assertFalse((self.root / "state" / "P" / "runs" / "U-1").exists())
+
+    # -- the baseline is a program declaration, not a unit union ----------
+
+    def test_program_preflight_steps_override_the_unit_union(self):
+        # The unit's own check is red at base; the declared baseline is green.
+        # A declaration must win, otherwise a unit that adds a new test file
+        # would poison the baseline.
+        self.seed("red")
+        self.add_program(preflight_checks=[
+            {"name": "declared", "argv": [sys.executable, "-c", "print('ok')"]}])
+
+        code, out = self.invoke("preflight", "--program", "P")
+
+        self.assertIsNone(code, out)
+        baseline = self.read_state("preflight.json")
+        self.assertEqual(baseline["verdict"], "PASS", baseline)
+        self.assertEqual([check["name"] for check in baseline["checks"]], ["declared"])
+
+    def test_program_without_a_declaration_keeps_the_unit_union(self):
+        self.seed("green")
+        self.add_program()
+
+        code, out = self.invoke("preflight", "--program", "P")
+
+        self.assertIsNone(code, out)
+        baseline = self.read_state("preflight.json")
+        self.assertEqual([check["name"] for check in baseline["checks"]], ["check"])
+
+    def test_declaring_preflight_steps_changes_the_baseline_fingerprint(self):
+        self.seed("green")
+        self.add_program()
+        self.invoke("preflight", "--program", "P")
+        union_fingerprint = self.read_state("preflight.json")["fingerprint"]
+
+        path = self.root / "state" / "P" / "program.json"
+        program = json.loads(path.read_text(encoding="utf-8"))
+        program["preflight_checks"] = [
+            {"name": "declared", "argv": [sys.executable, "-c", "print('ok')"]}]
+        path.write_text(json.dumps(program), encoding="utf-8")
+
+        code, out = self.invoke("preflight", "--program", "P")
+
+        self.assertIsNone(code, out)
+        declared = self.read_state("preflight.json")
+        self.assertNotEqual(declared["fingerprint"], union_fingerprint)
+        self.assertEqual([check["name"] for check in declared["checks"]], ["declared"])
+
+    def test_leftover_preflight_directory_does_not_block_a_recollect(self):
+        self.seed("green")
+        self.add_program()
+        commit = self.git("rev-parse", "HEAD").stdout.strip()
+        leftover = (self.root / "state" / "P" / "preflight-worktrees"
+                    / f"preflight-{commit[:12]}")
+        leftover.mkdir(parents=True)
+
+        code, out = self.invoke("preflight", "--program", "P")
+
+        self.assertIsNone(code, out)
+        self.assertEqual(self.read_state("preflight.json")["verdict"], "PASS")
+
+    def test_occupied_preflight_path_falls_back_to_a_sibling(self):
+        # A stale file or a locked directory at the canonical path must not
+        # abort the run; git cannot add a worktree onto an existing path.
+        self.seed("green")
+        self.add_program()
+        commit = self.git("rev-parse", "HEAD").stdout.strip()
+        occupied = (self.root / "state" / "P" / "preflight-worktrees"
+                    / f"preflight-{commit[:12]}")
+        occupied.parent.mkdir(parents=True)
+        occupied.write_text("stale\n", encoding="utf-8")
+
+        code, out = self.invoke("preflight", "--program", "P")
+
+        self.assertIsNone(code, out)
+        self.assertEqual(self.read_state("preflight.json")["verdict"], "PASS")
+
+    def test_declared_baseline_survives_adding_a_unit(self):
+        # A program-level baseline does not include the unit union, so adding a
+        # unit must not force a recollect.
+        self.seed("green")
+        self.add_program(preflight_checks=[
+            {"name": "declared", "argv": [sys.executable, "-c", "print('ok')"]}])
+        self.invoke("preflight", "--program", "P")
+        record = self.read_state("preflight.json")
+        commit = self.git("rev-parse", "HEAD").stdout.strip()
+        program = self.read_state("program.json")
+
+        self.assertTrue(self.boot.preflight_covers_program(
+            record, program, str(self.repo), commit))
+
+        extra = dict(program["units"]["U-1"])
+        extra["id"] = "U-2"
+        program["units"]["U-2"] = extra
+        program["unit_order"].append("U-2")
+        self.assertTrue(self.boot.preflight_covers_program(
+            record, program, str(self.repo), commit))
+
+    def test_undeclared_baseline_is_invalidated_by_a_new_unit(self):
+        self.seed("green")
+        self.add_program()
+        self.invoke("preflight", "--program", "P")
+        record = self.read_state("preflight.json")
+        commit = self.git("rev-parse", "HEAD").stdout.strip()
+        program = self.read_state("program.json")
+
+        extra = dict(program["units"]["U-1"])
+        extra["id"] = "U-2"
+        program["units"]["U-2"] = extra
+        program["unit_order"].append("U-2")
+
+        self.assertFalse(self.boot.preflight_covers_program(
+            record, program, str(self.repo), commit))
+
+    def test_declared_baseline_applies_to_a_unit_added_later(self):
+        self.seed("green")
+        self.add_program(preflight_checks=[
+            {"name": "declared", "argv": [sys.executable, "-c", "print('ok')"]}])
+        self.invoke("preflight", "--program", "P")
+        program = self.read_state("program.json")
+        extra = dict(program["units"]["U-1"])
+        extra["id"] = "U-2"
+        program["units"]["U-2"] = extra
+        program["unit_order"].append("U-2")
+        (self.root / "state" / "P" / "program.json").write_text(
+            json.dumps(program), encoding="utf-8")
+
+        state = self.boot.baseline_status("P", program["units"]["U-2"])
+
+        self.assertEqual(state["state"], "ok", state)
 
     def test_pre_existing_failure_is_not_charged_to_this_run(self):
         self.seed("red")

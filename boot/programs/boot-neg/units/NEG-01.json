@@ -1,0 +1,40 @@
+{
+  "id": "NEG-01",
+  "title": "Negative control: a new failure must still fail the gate",
+  "repo": "D:\\Codes\\innovation\\super-agent",
+  "base_ref": "codex/agent-07",
+  "branch": "boot/neg-01",
+  "worktree": "D:\\Codes\\innovation\\super-agent-wt\\neg-01",
+  "risk": "low",
+  "files_expected": 1,
+  "goal": "Change one documentation line, then run a check set that contains a known-red baseline check plus one deliberately failing check. The gate must fail on the new failure even though the baseline is waived.",
+  "acceptance": {
+    "AC-1": "The gate returns FAIL with reason check_failed:deliberate.",
+    "AC-2": "The known-red baseline check is reported as pre-existing, not as the reason for failure."
+  },
+  "write_scope": [
+    "docs/"
+  ],
+  "forbidden": [
+    ".agents/",
+    ".loop-engineering-kit.json"
+  ],
+  "prepare": [
+    {
+      "name": "install",
+      "argv": ["pnpm", "install", "--offline", "--frozen-lockfile"]
+    }
+  ],
+  "checks": [
+    {
+      "name": "known-red",
+      "argv": ["pnpm", "exec", "vitest", "run", "--maxWorkers=2", "--testTimeout=15000", "tests/deployment.test.ts"]
+    },
+    {
+      "name": "deliberate",
+      "argv": ["node", "-e", "process.exit(1)"]
+    }
+  ],
+  "max_attempts": 1,
+  "mode": "stack"
+}

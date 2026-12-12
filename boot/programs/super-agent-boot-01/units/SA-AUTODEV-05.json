@@ -1,0 +1,43 @@
+{
+  "id": "SA-AUTODEV-05",
+  "title": "Provenance gate must name a missing manifest file instead of crashing",
+  "repo": "D:\\Codes\\innovation\\super-agent",
+  "base_ref": "codex/agent-07",
+  "branch": "boot/sa-autodev-05",
+  "worktree": "D:\\Codes\\innovation\\super-agent-wt\\sa-autodev-05",
+  "risk": "medium",
+  "files_expected": 2,
+  "goal": "When .loop-engineering-kit.json lists a file that is missing on disk, scripts/check-autodev.mjs throws an unhandled ENOENT stack trace. Replace that with a one-line diagnostic that names the path and says it is missing, and cover it with a regression test that fails before the change.",
+  "acceptance": {
+    "AC-1": "A missing manifest file exits 1 with a message naming the path and the word 'missing', and prints no stack trace.",
+    "AC-2": "A present file with a matching hash still passes.",
+    "AC-3": "The regression test fails against the unpatched script and passes after the fix."
+  },
+  "write_scope": [
+    "scripts/",
+    "tests/"
+  ],
+  "forbidden": [
+    ".agents/",
+    ".loop-engineering-kit.json",
+    ".codex/"
+  ],
+  "prepare": [
+    {
+      "name": "install",
+      "argv": ["pnpm", "install", "--offline", "--frozen-lockfile"]
+    }
+  ],
+  "checks": [
+    {
+      "name": "typecheck",
+      "argv": ["pnpm", "typecheck"]
+    },
+    {
+      "name": "autodev-missing-tests",
+      "argv": ["pnpm", "exec", "vitest", "run", "--maxWorkers=2", "--testTimeout=15000", "tests/autodev-manifest-missing.test.ts"]
+    }
+  ],
+  "max_attempts": 2,
+  "mode": "stack"
+}

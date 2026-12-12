@@ -1,0 +1,36 @@
+{
+  "id": "NEG-02",
+  "title": "Positive control: a unit that only hits the recorded baseline may pass",
+  "repo": "D:\\Codes\\innovation\\super-agent",
+  "base_ref": "codex/agent-07",
+  "branch": "boot/neg-02",
+  "worktree": "D:\\Codes\\innovation\\super-agent-wt\\neg-02",
+  "risk": "low",
+  "files_expected": 1,
+  "goal": "Change one documentation line and run only the known-red baseline check. The gate must pass because that failure is already recorded in the declared baseline.",
+  "acceptance": {
+    "AC-1": "The gate returns PASS.",
+    "AC-2": "gate.json reports the known failure as pre-existing, not as a new failure."
+  },
+  "write_scope": [
+    "docs/"
+  ],
+  "forbidden": [
+    ".agents/",
+    ".loop-engineering-kit.json"
+  ],
+  "prepare": [
+    {
+      "name": "install",
+      "argv": ["pnpm", "install", "--offline", "--frozen-lockfile"]
+    }
+  ],
+  "checks": [
+    {
+      "name": "known-red",
+      "argv": ["pnpm", "exec", "vitest", "run", "--maxWorkers=2", "--testTimeout=15000", "tests/deployment.test.ts"]
+    }
+  ],
+  "max_attempts": 1,
+  "mode": "stack"
+}

@@ -1,0 +1,38 @@
+{
+  "id": "SA-DOCS-01",
+  "title": "Document the program-level baseline in the unattended-development guide",
+  "repo": "D:\\Codes\\innovation\\super-agent",
+  "base_ref": "codex/agent-07",
+  "branch": "boot/sa-docs-01",
+  "worktree": "D:\\Codes\\innovation\\super-agent-wt\\sa-docs-01",
+  "risk": "low",
+  "files_expected": 1,
+  "goal": "docs/AUTODEV.md documents installation, the operating loop, and human gates, but not how the repository baseline is collected, why a unit's own new test file must not define it, or how a known-red baseline is waived with a reason. Add a Baseline section with the exact commands.",
+  "acceptance": {
+    "AC-1": "docs/AUTODEV.md contains a Baseline section naming `preflight --program` and `--allow-red-baseline --reason`.",
+    "AC-2": "The section states that the baseline is the repository gate (pnpm check), not the union of unit checks, and why.",
+    "AC-3": "No other file changes and the provenance gate still passes."
+  },
+  "write_scope": [
+    "docs/"
+  ],
+  "forbidden": [
+    ".agents/",
+    ".loop-engineering-kit.json",
+    ".codex/",
+    "src/"
+  ],
+  "prepare": [],
+  "checks": [
+    {
+      "name": "baseline-documented",
+      "argv": ["node", "-e", "const t=require('fs').readFileSync('docs/AUTODEV.md','utf8'); const need=['## Baseline','preflight --program','--allow-red-baseline','pnpm check']; const miss=need.filter(k=>!t.includes(k)); if(miss.length){console.error('missing: '+miss.join(', ')); process.exit(1);}"]
+    },
+    {
+      "name": "provenance",
+      "argv": ["node", "scripts/check-autodev.mjs", "."]
+    }
+  ],
+  "max_attempts": 2,
+  "mode": "stack"
+}

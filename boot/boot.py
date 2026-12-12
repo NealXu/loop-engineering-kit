@@ -600,6 +600,21 @@ def program_steps(program: dict):
     return prepare, checks
 
 
+def program_preflight_steps(program: dict):
+    """Steps that define the repository baseline.
+
+    An explicit program declaration wins over the unit union. A unit may add a
+    test file that does not exist at base_ref, so the union of unit checks is
+    not a valid baseline; programs that need the repository's own gate declare
+    preflight_prepare / preflight_checks. Programs without a declaration keep
+    the historical union behaviour.
+    """
+    if program.get("preflight_prepare") is not None or program.get("preflight_checks") is not None:
+        return (list(program.get("preflight_prepare") or []),
+                list(program.get("preflight_checks") or []))
+    return program_steps(program)
+
+
 def preflight_fingerprint(repo: str, commit: str, prepare: list, checks: list) -> str:
     """Identity of a baseline: repository, commit, prepare and check sets.
 
@@ -654,21 +669,31 @@ def resolve_commit(repo: str, ref: str) -> str:
 
 def preflight_worktree(program_name: str, repo: str, commit: str) -> Path:
     parent = program_dir(program_name) / "preflight-worktrees"
-    worktree = parent / f"preflight-{commit[:12]}"
-    if worktree.exists():
-        git(["worktree", "remove", "--force", str(worktree)], repo)
-        shutil.rmtree(worktree, ignore_errors=True)
-    added = git(["worktree", "add", "--detach", str(worktree), commit], repo)
-    must(added["exit_code"] == 0,
-         f"cannot create preflight worktree: {added['stderr'] or added['stdout']}")
-    return worktree
+    base = parent / f"preflight-{commit[:12]}"
+    last = None
+    # A stale directory can be undeletable while a process still holds a handle
+    # into it, and `git worktree add` refuses any existing path. Try the
+    # canonical name first, then siblings, instead of failing the whole run.
+    for suffix in ("", "-b", "-c", "-d"):
+        worktree = Path(str(base) + suffix)
+        if worktree.exists():
+            git(["worktree", "remove", "--force", str(worktree)], repo)
+            shutil.rmtree(worktree, ignore_errors=True)
+        added = git(["worktree", "add", "--detach", str(worktree), commit], repo)
+        if added["exit_code"] == 0:
+            return worktree
+        last = added
+        git(["worktree", "prune"], repo)
+        time.sleep(0.2)
+    must(False, f"cannot create preflight worktree: "
+                f"{(last or {}).get('stderr') or (last or {}).get('stdout')}")
 
 
 def run_preflight(program: dict, repo: str, base_ref: str, timeout: int = 1800,
                   waived: bool = False, reason: str = "") -> dict:
     """Run prepare + checks on a pristine worktree at base_ref and record it."""
     commit = resolve_commit(repo, base_ref)
-    prepare, checks = program_steps(program)
+    prepare, checks = program_preflight_steps(program)
     worktree = preflight_worktree(program["name"], repo, commit)
     started = time.time()
     record = {
@@ -852,21 +877,33 @@ def baseline_status(program_name: str, unit: dict) -> dict:
                          (base_sha or "unresolved")[:12]))
         return state
     repo = record.get("repo") or unit["repo"]
+    declared_baseline = False
+    try:
+        program = load_program(program_name)
+    except SystemExit:
+        program = None
+    if isinstance(program, dict) and (
+            program.get("preflight_prepare") is not None
+            or program.get("preflight_checks") is not None):
+        declared_baseline = True
+    # A program that declares its own baseline does not include the unit union,
+    # so adding a unit must not invalidate the collected baseline.
     expected = unit_fingerprint(repo, base_sha, unit)
-    recorded_map = record.get("unit_fingerprints")
-    if not isinstance(recorded_map, dict):
-        state.update(state=BASELINE_INAPPLICABLE,
-                     detail="baseline has no per-unit fingerprint map")
-        return state
-    recorded = recorded_map.get(unit["id"])
-    if not recorded:
-        state.update(state=BASELINE_INAPPLICABLE,
-                     detail=f"baseline has no fingerprint for unit {unit['id']}")
-        return state
-    if recorded != expected:
-        state.update(state=BASELINE_INAPPLICABLE,
-                     detail="unit prepare/check set changed after the baseline was collected")
-        return state
+    if not declared_baseline:
+        recorded_map = record.get("unit_fingerprints")
+        if not isinstance(recorded_map, dict):
+            state.update(state=BASELINE_INAPPLICABLE,
+                         detail="baseline has no per-unit fingerprint map")
+            return state
+        recorded = recorded_map.get(unit["id"])
+        if not recorded:
+            state.update(state=BASELINE_INAPPLICABLE,
+                         detail=f"baseline has no fingerprint for unit {unit['id']}")
+            return state
+        if recorded != expected:
+            state.update(state=BASELINE_INAPPLICABLE,
+                         detail="unit prepare/check set changed after the baseline was collected")
+            return state
     if record.get("verdict") != "PASS":
         if setup_broken(record) or record.get("waiver_refused"):
             state.update(state=BASELINE_UNUSABLE,
@@ -1744,14 +1781,20 @@ def cmd_preflight(args):
 
 
 def preflight_covers_program(record: dict, program: dict, repo: str, commit: str) -> bool:
-    """A cached baseline is reusable only if it covers every unit's identity."""
+    """A cached baseline is reusable only if it covers every unit's identity.
+
+    When the program declares its own baseline, the unit union is not part of
+    the baseline, so adding or replacing a unit must not force a recollect.
+    """
     if not isinstance(record, dict):
         return False
+    prepare, checks = program_preflight_steps(program)
+    if record.get("fingerprint") != preflight_fingerprint(repo, commit, prepare, checks):
+        return False
+    if program.get("preflight_prepare") is not None or program.get("preflight_checks") is not None:
+        return True
     recorded = record.get("unit_fingerprints")
     if not isinstance(recorded, dict):
-        return False
-    prepare, checks = program_steps(program)
-    if record.get("fingerprint") != preflight_fingerprint(repo, commit, prepare, checks):
         return False
     return all(recorded.get(unit_id) ==
                unit_fingerprint(repo, commit, program["units"][unit_id])
